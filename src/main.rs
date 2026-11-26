@@ -97,8 +97,16 @@ fn run (input: String) {
                 if !prevPiped {
                     prevStdout = Option::from(None);
                 } else {
-                    let prevChild: &mut Child = &mut children.last_mut().unwrap();
-                    prevStdout = Option::from(Stdio::from(prevChild.stdout.take().unwrap()));
+                    let prevChild: &mut Child;
+                    match children.last_mut() {
+                        Some(child) => {
+                            prevChild = child;
+                            prevStdout = Option::from(Stdio::from(prevChild.stdout.take().unwrap()));
+                        }
+                        None => {
+                            prevStdout = Option::from(None);
+                        }
+                    }
                 }
                 let mut stdout: Option<Stdio> = Option::from(None);
                 let mut stderr: Option<Stdio> = Option::from(None);
@@ -161,7 +169,7 @@ fn run (input: String) {
                         children.push(child);
                     },
                     None => {
-                        eprintln!("{}", error);
+                        eprint!("{}", error);
                     }
                 }
                 match outputDirection.as_str() {
@@ -298,7 +306,10 @@ fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [String; 3]), 
 
     let mut prevGroup = 0;
     let mut inBetween = false;
-    let mut groupThings = Vec::new();
+    let mut groupThings: Vec<(i32, ([i32; 4], [String; 3]))> = Vec::new();
+
+    let mut file = 0;
+    let mut groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
 
     for argument in arguments.iter_mut() {
         if !commandFound {
@@ -312,33 +323,92 @@ fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [String; 3]), 
                 "|" => {
                     processes.push((newProcess.0, newProcess.1, newProcess.2, "pipe".to_string(), currentGroup));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
+                    groupThings.push(groupThing);
+                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
                     inBetween = false;
                 }
                 "||" => {
                     processes.push((newProcess.0, newProcess.1, newProcess.2, "or".to_string(), currentGroup));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
+                    groupThings.push(groupThing);
+                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
                     inBetween = false;
                 }
                 "&&" => {
                     processes.push((newProcess.0, newProcess.1, newProcess.2, "and".to_string(), currentGroup));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
+                    groupThings.push(groupThing);
+                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
                     inBetween = false;
                 }
                 ";" => {
                     processes.push((newProcess.0, newProcess.1, newProcess.2, "then".to_string(), currentGroup));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
+                    groupThings.push(groupThing);
+                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
                     inBetween = false;
                 }
                 "&" => {
                     processes.push((newProcess.0, newProcess.1, newProcess.2, "background".to_string(), currentGroup));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
+                    groupThings.push(groupThing);
+                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
                     inBetween = false;
                 }
                 _ => {
-                    if prevGroup != argument.1 && !commandFound && prevGroup != 0 {
+                    if (prevGroup != argument.1 && prevGroup != 0) || inBetween {
                         inBetween = true;
+                        commandFound = true;
 
-                        //put command sorting logic here
+                        match argument.0.as_str() {
+                            ">" => {
+                                file = 1;
+                                groupThing.0 = currentGroup;
+                                groupThing.1.0[0] = 1
+                            },
+                            ">>" => {
+                                file = 1;
+                                groupThing.0 = currentGroup;
+                                groupThing.1.0[0] = 2
+                            },
+                            "2>" => {
+                                file = 3;
+                                groupThing.0 = currentGroup;
+                                groupThing.1.0[2] = 1
+                            },
+                            "2>>" => {
+                                file = 3;
+                                groupThing.0 = currentGroup;
+                                groupThing.1.0[2] = 2
+                            },
+                            "<" => {
+                                file = 2;
+                                groupThing.0 = currentGroup;
+                                groupThing.1.0[1] = 1
+                            },
+                            "2>&1" => {
+                                groupThing.0 = currentGroup;
+                                groupThing.1.0[3] = 1
+                            },
+                            "1>&2" => {
+                                groupThing.0 = currentGroup;
+                                groupThing.1.0[3] = 2
+                            },
+                            _ => {
+                                match file {
+                                    1 => {
+                                        groupThing.1.1[0] = argument.clone().0;
+                                    },
+                                    2 => {
+                                        groupThing.1.1[1] = argument.clone().0;
+                                    },
+                                    3 => {
+                                        groupThing.1.1[2] = argument.clone().0;
+                                    },
+                                    _ => {}
+                                }
+                            }
+                        }
                     }
                     else if !inBetween {
                         commandFound = true;
@@ -348,6 +418,11 @@ fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [String; 3]), 
             }
         }
         prevGroup = argument.1;
+    }
+    for (i,thing) in groupThings.clone().iter().enumerate() {
+        if thing.0 == 0 {
+            groupThings.remove(i);
+        }
     }
 
     processes.push((newProcess.0, newProcess.1, newProcess.2, "normal".to_string(), currentGroup));
@@ -495,8 +570,12 @@ fn buildCommand (command: String, args : Vec<String>, prevStdin: Option<Stdio>, 
     if mode.as_str() == "pipe" {
         commandResult.stdout(Stdio::piped());
     }
-    if prevPipe {
+    if prevPipe && prevStdin.is_some() {
         commandResult.stdin(prevStdin.unwrap());
+    }
+    else if prevPipe {
+        commandResult.stdin(Stdio::piped());
+        eprintln!("piped stdout value is null")
     }
 
     if fileOut.is_some() {
