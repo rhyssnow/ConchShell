@@ -1,5 +1,4 @@
 use std::env;
-use std::env::set_current_dir;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
