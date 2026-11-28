@@ -4,8 +4,8 @@
 mod shell;
 mod buildSteps;
 
-use crate::shell::{subShell};
+use crate::shell::{shell};
 
-fn main (){
-    subShell(String::new());
+fn main () {
+    shell();
 }

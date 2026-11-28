@@ -2,38 +2,45 @@ use std::env;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 
-pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [String; 3]), String, i32)>, Vec<String>, Vec<(i32, ([i32; 4], [String; 3]))>)  {
-    let mut arguments: Vec<(String, i32)> = Vec::new();
+pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [String; 3]), String)>, Vec<String>, Vec<String>)  {
+    let mut arguments: Vec<String> = Vec::new();
     let mut argument = String::new();
     let mut commandFound;
     let mut string = false;
     let mut subShell = false;
-    let mut processes: Vec<(String, Vec<String>, ([i32; 4], [String; 3]), String, i32)> = Vec::new();
+    let mut commandGroup = false;
+    let mut commandgroup = String::new();
+    let mut commandGroups = Vec::new();
+    let mut processes: Vec<(String, Vec<String>, ([i32; 4], [String; 3]), String)> = Vec::new();
     let mut subShells: Vec<String> = Vec::new();
     let mut subshell= String::new();
-    let mut currentGroup = 0;
-    let mut maxGroup = 0;
 
     for character in input.chars() {
         if subShell {
             if character == ')' {
                 subShell = false;
                 subShells.push(subshell);
-                arguments.push(("subshell".to_string(), 0));
+                arguments.push("subshell".to_string());
                 subshell = String::new();
-                continue
             }
-            subshell.push(character);
+            else {
+                subshell.push(character);
+            }
+        }
+        else if commandGroup {
+            if character == '}' {
+                commandGroup = false;
+                commandGroups.push(commandgroup);
+                arguments.push("commandGroup".to_string());
+                commandgroup = String::new();
+            }
+            else {
+                commandgroup.push(character);
+            }
         }
         else {
             if character == '{' {
-                currentGroup = maxGroup + 1;
-                maxGroup += 1;
-            }
-            else if character == '}'  {
-                arguments.push((argument, currentGroup,));
-                argument = String::new();
-                currentGroup = 0;
+                commandGroup = true;
             }
             else if character == '(' {
                 subShell = true;
@@ -42,140 +49,55 @@ pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [St
             } else if character != ' ' || string {
                 argument.push(character);
             } else if argument.len() > 0 && !string {
-                arguments.push((argument, currentGroup));
+                arguments.push(argument);
                 argument = String::new();
             }
         }
     }
     if argument.len() > 0 {
-        arguments.push((argument, currentGroup));
+        arguments.push(argument);
     }
 
     commandFound = false;
     let mut newProcess: (String, Vec<String>, ([i32; 4], [String; 3])) = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
 
-    let mut prevGroup = 0;
-    let mut inBetween = false;
-    let mut groupThings: Vec<(i32, ([i32; 4], [String; 3]))> = Vec::new();
-
-    let mut file = 0;
-    let mut groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-
     for argument in arguments.iter_mut() {
         if !commandFound {
-            newProcess.0 = argument.clone().0;
-            currentGroup = argument.1;
+            newProcess.0 = argument.clone();
             commandFound = true;
         }
         else {
             commandFound = false;
-            match argument.0.as_str() {
+            match argument.as_str() {
                 "|" => {
-                    processes.push((newProcess.0, newProcess.1, newProcess.2, "pipe".to_string(), currentGroup));
+                    processes.push((newProcess.0, newProcess.1, newProcess.2, "pipe".to_string()));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    groupThings.push(groupThing);
-                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    inBetween = false;
                 }
                 "||" => {
-                    processes.push((newProcess.0, newProcess.1, newProcess.2, "or".to_string(), currentGroup));
+                    processes.push((newProcess.0, newProcess.1, newProcess.2, "or".to_string()));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    groupThings.push(groupThing);
-                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    inBetween = false;
                 }
                 "&&" => {
-                    processes.push((newProcess.0, newProcess.1, newProcess.2, "and".to_string(), currentGroup));
+                    processes.push((newProcess.0, newProcess.1, newProcess.2, "and".to_string()));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    groupThings.push(groupThing);
-                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    inBetween = false;
                 }
                 ";" => {
-                    processes.push((newProcess.0, newProcess.1, newProcess.2, "then".to_string(), currentGroup));
+                    processes.push((newProcess.0, newProcess.1, newProcess.2, "then".to_string()));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    groupThings.push(groupThing);
-                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    inBetween = false;
                 }
                 "&" => {
-                    processes.push((newProcess.0, newProcess.1, newProcess.2, "background".to_string(), currentGroup));
+                    processes.push((newProcess.0, newProcess.1, newProcess.2, "background".to_string()));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    groupThings.push(groupThing);
-                    groupThing = (0, ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
-                    inBetween = false;
                 }
                 _ => {
-                    if (prevGroup != argument.1 && prevGroup != 0) || inBetween {
-                        inBetween = true;
-                        commandFound = true;
-
-                        match argument.0.as_str() {
-                            ">" => {
-                                file = 1;
-                                groupThing.0 = currentGroup;
-                                groupThing.1.0[0] = 1
-                            },
-                            ">>" => {
-                                file = 1;
-                                groupThing.0 = currentGroup;
-                                groupThing.1.0[0] = 2
-                            },
-                            "2>" => {
-                                file = 3;
-                                groupThing.0 = currentGroup;
-                                groupThing.1.0[2] = 1
-                            },
-                            "2>>" => {
-                                file = 3;
-                                groupThing.0 = currentGroup;
-                                groupThing.1.0[2] = 2
-                            },
-                            "<" => {
-                                file = 2;
-                                groupThing.0 = currentGroup;
-                                groupThing.1.0[1] = 1
-                            },
-                            "2>&1" => {
-                                groupThing.0 = currentGroup;
-                                groupThing.1.0[3] = 1
-                            },
-                            "1>&2" => {
-                                groupThing.0 = currentGroup;
-                                groupThing.1.0[3] = 2
-                            },
-                            _ => {
-                                match file {
-                                    1 => {
-                                        groupThing.1.1[0] = argument.clone().0;
-                                    },
-                                    2 => {
-                                        groupThing.1.1[1] = argument.clone().0;
-                                    },
-                                    3 => {
-                                        groupThing.1.1[2] = argument.clone().0;
-                                    },
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                    else if !inBetween {
-                        commandFound = true;
-                        newProcess.1.push(argument.clone().0);
-                    }
+                    commandFound = true;
+                    newProcess.1.push(argument.clone());
                 }
             }
         }
-        prevGroup = argument.1;
-    }
-    for (i,thing) in groupThings.clone().iter().enumerate() {
-        if thing.0 == 0 {
-            groupThings.remove(i);
-        }
     }
 
-    processes.push((newProcess.0, newProcess.1, newProcess.2, "normal".to_string(), currentGroup));
+    processes.push((newProcess.0, newProcess.1, newProcess.2, "normal".to_string()));
 
     for process in processes.iter_mut() {
         let mut argumentPush = Vec::new();
@@ -266,7 +188,7 @@ pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [St
         process.1.append(&mut argumentPush);
     }
 
-    (processes, subShells, groupThings)
+    (processes, subShells, commandGroups)
 }
 
 
