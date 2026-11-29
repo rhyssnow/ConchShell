@@ -20,7 +20,7 @@ pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [St
             if character == ')' {
                 subShell = false;
                 subShells.push(subshell);
-                arguments.push("subshell".to_string());
+                arguments.push("subShell".to_string());
                 subshell = String::new();
             }
             else {
