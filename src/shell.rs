@@ -2,7 +2,6 @@ use std::env::set_current_dir;
 use std::fs::{exists, File, OpenOptions};
 use std::process::{Child, Stdio};
 use std::{env, thread};
-use std::io::{ Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use colored::Colorize;
@@ -55,7 +54,7 @@ pub fn shell (){
             Ok(mut input) => {
                 input = input.trim().to_string();
                 rl.add_history_entry(&input).unwrap();
-                run(input, false);
+                run(input);
 
                 unsafe {
                     libc::tcsetpgrp(libc::STDIN_FILENO, shellPgid);
@@ -75,139 +74,126 @@ pub fn shell (){
     rl.save_history(&historyPath).unwrap();
 }
 
-pub(crate) fn run (input: String, collect: bool) {
+pub(crate) fn run (input: String) {
 
     let processes = parse(input);
 
-    let mut prevPiped = false;
-    let mut execute = true;
+    let mut run = true;
 
     let mut children = Vec::new();
+    let mut group = 0;
 
     let mut pgid: Option<i32> = None;
-    let mut group = 0;
-    let mut prevGroup = false;
     let mut prevStdout = None;
 
-    let (errReader, errWriter) = os_pipe::pipe().unwrap();
-    let (outReader, outWriter) = os_pipe::pipe().unwrap();
+    for (command, args, mode, outputDirection) in processes.0.into_iter() {
+        if run {
+            let redirected;
+            if command == "commandGroup".to_string() {
+                let mut outCapture = false;
+                if outputDirection == "pipe".to_string() {
+                    outCapture = true;
+                }
 
-    for (command, args, mut mode, outputDirection) in processes.0.into_iter() {
-        if execute {
-            if command.as_str() == "commandGroup" {
-                let mut input = processes.2.get(group).unwrap().to_string();
+                let errCapture = false;
+                let mut output = runGroup(processes.2[group].clone(), prevStdout, (outCapture, errCapture), &mut pgid);
+                group += 1;
 
-                input = input.trim().to_string();
-                let returnVal = run(input, true);
-                prevGroup = true;
-                match returnVal{
-                    Some((mut output, mut error, mut groupChildren)) => {
-                        let mut errReader = String::new();
+                prevStdout = Some(Stdio::from(output.0));
+                children.append(&mut output.2);
+            } else {
+                let child;
 
-                        children.append(&mut groupChildren);
-                        error.read_to_string(&mut errReader).unwrap();
-                        print!("{}", errReader);
-
-                        if outputDirection.as_str() != "pipe" {
-                            let mut outReader = String::new();
-                            output.read_to_string(&mut outReader).unwrap();
-
-                            print!("{}", outReader);
+                (child, redirected) = execute(command, args, mode, outputDirection.clone(), prevStdout, None, None, &mut pgid);
+                match child {
+                    Some(mut child) => {
+                        if outputDirection == "pipe".to_string() && !redirected.0 {
+                            prevStdout = Some(Stdio::from(child.stdout.take().unwrap()));
                         }
                         else {
-                            prevPiped = true;
-                            prevStdout = Some(Stdio::from(output));
+                            prevStdout = None;
                         }
+                        children.push(child);
                     }
                     None => {
-
+                        prevStdout = None;
                     }
-                };
-                group += 1;
+                }
             }
-            else {
+            match outputDirection.as_str() {
+                "pipe" => {
+                    run = true;
+                },
+                "then" => {
 
-                match outputDirection.as_str() {
-                    "pipe" => {
-                        prevPiped = true;
-                        execute = true;
-                    },
-                    "then" => {
-                        prevPiped = false;
-
-                        match children.last_mut() {
-                            Some(child) => {
-                                child.wait().unwrap();
-                                children.pop();
-                            }
-                            None => {}
-                        }
-
-                        pgid = None;
-
-                        execute = true;
-                    },
-                    "or" => {
-                        prevPiped = false;
-
-                        let exitCode;
-
-                        match children.last_mut() {
-                            Some(child) => {
-                                exitCode = child.wait().unwrap();
-                                children.pop();
-                                if exitCode.success() {
-                                    execute = false;
-                                } else {
-                                    execute = true;
-                                    pgid = None;
-                                }
-                            }
-                            None => {
-                                execute = true;
-                            }
-                        }
-
-                        children.pop();
-                    },
-                    "and" => {
-                        prevPiped = false;
-
-                        let exitCode;
-
-                        match children.last_mut() {
-                            Some(child) => {
-                                exitCode = child.wait().unwrap();
-                                children.pop();
-                                if exitCode.success() {
-                                    execute = true;
-                                } else {
-                                    execute = false;
-                                    pgid = None;
-                                }
-                            }
-                            None => {
-                                execute = false;
-                            }
-                        }
-
-                        children.pop();
-                    },
-                    "background" => {
-                        prevPiped = false;
-
-                        execute = true;
-
-                        let mut child = children.pop().unwrap();
-                        children.pop();
-                        thread::spawn(move || {
+                    match children.last_mut() {
+                        Some(child) => {
                             child.wait().unwrap();
-                        });
+                            children.pop();
+                        }
+                        None => {}
                     }
-                    _ => {
-                        prevPiped = false;
-                        execute = true;
+
+                    pgid = None;
+
+                    run = true;
+                },
+                "or" => {
+
+                    let exitCode;
+
+                    match children.last_mut() {
+                        Some(child) => {
+                            exitCode = child.wait().unwrap();
+                            children.pop();
+                            if exitCode.success() {
+                                run = false;
+                            } else {
+                                run = true;
+                                pgid = None;
+                            }
+                        }
+                        None => {
+                            run = true;
+                        }
                     }
+
+                    children.pop();
+                },
+                "and" => {
+
+                    let exitCode;
+
+                    match children.last_mut() {
+                        Some(child) => {
+                            exitCode = child.wait().unwrap();
+                            children.pop();
+                            if exitCode.success() {
+                                run = true;
+                            } else {
+                                run = false;
+                                pgid = None;
+                            }
+                        }
+                        None => {
+                            run = false;
+                        }
+                    }
+
+                    children.pop();
+                },
+                "background" => {
+
+                    run = true;
+
+                    let mut child = children.pop().unwrap();
+                    children.pop();
+                    thread::spawn(move || {
+                        child.wait().unwrap();
+                    });
+                }
+                _ => {
+                    run = true;
                 }
             }
         }
@@ -219,21 +205,128 @@ pub(crate) fn run (input: String, collect: bool) {
         }
     }
 
-    if collect {
-         Some((outReader, errReader, children))
-    }
-    else {
-        for mut child in children {
-            child.wait().unwrap();
-        }
+    for mut child in children {
+        child.wait().unwrap();
     }
 }
 
-//fn runGroup (input: String, prevStdin: Stdio) -> Option<(PipeReader, PipeReader, Vec<Child>)> {
+fn runGroup (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool), pgid: &mut Option<i32>) -> (PipeReader, PipeReader, Vec<Child>) {
+    let processes = parse(input);
+    let mut children = Vec::new();
 
-//}
+    let mut run = true;
 
-fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]), outputDirection: String, prevStdout: Option<Stdio>, output: Option<(&PipeWriter, &PipeWriter)>, pgid: &mut Option<i32>, mut prevPiped: bool) -> (Option<Child>, (bool, bool)) {
+    let (errReader, errWriter) = os_pipe::pipe().unwrap();
+    let (outReader, outWriter) = os_pipe::pipe().unwrap();
+
+    let mut out = None;
+    let mut err = None;
+    if capture.0 {
+        out = Some(&outWriter);
+    }
+    if capture.1 {
+        err = Some(&errWriter);
+    }
+
+    for (command, args, mode, outputDirection) in processes.0.into_iter() {
+        if run {
+            let (child, redirected) = execute(command, args, mode, outputDirection.clone(), prevStdout, out, err, pgid);
+            match child {
+                Some(mut child) => {
+                    if outputDirection == "pipe".to_string() && !redirected.0 {
+                        prevStdout = Some(Stdio::from(child.stdout.take().unwrap()));
+                    } else {
+                        prevStdout = None;
+                    }
+                    children.push(child);
+                }
+                None => {
+                    prevStdout = None;
+                }
+            }
+            match outputDirection.as_str() {
+                "pipe" => {
+                    run = true;
+                },
+                "then" => {
+
+                    match children.last_mut() {
+                        Some(child) => {
+                            child.wait().unwrap();
+                            children.pop();
+                        }
+                        None => {}
+                    }
+
+                    *pgid = None;
+
+                    run = true;
+                },
+                "or" => {
+
+                    let exitCode;
+
+                    match children.last_mut() {
+                        Some(child) => {
+                            exitCode = child.wait().unwrap();
+                            children.pop();
+                            if exitCode.success() {
+                                run = false;
+                            } else {
+                                run = true;
+                                *pgid = None;
+                            }
+                        }
+                        None => {
+                            run = true;
+                        }
+                    }
+
+                    children.pop();
+                },
+                "and" => {
+
+                    let exitCode;
+
+                    match children.last_mut() {
+                        Some(child) => {
+                            exitCode = child.wait().unwrap();
+                            children.pop();
+                            if exitCode.success() {
+                                run = true;
+                            } else {
+                                run = false;
+                                *pgid = None;
+                            }
+                        }
+                        None => {
+                            run = false;
+                        }
+                    }
+
+                    children.pop();
+                },
+                "background" => {
+
+                    run = true;
+
+                    let mut child = children.pop().unwrap();
+                    children.pop();
+                    thread::spawn(move || {
+                        child.wait().unwrap();
+                    });
+                }
+                _ => {
+                    run = true;
+                }
+            }
+        }
+    }
+
+    (outReader, errReader, children)
+}
+
+fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]), outputDirection: String, prevStdout: Option<Stdio>, errOutput: Option<(&PipeWriter)>, outOutput: Option<(&PipeWriter)>, pgid: &mut Option<i32>) -> (Option<Child>, (bool, bool)) {
     let mut error = String::new();
     if !builtIns(command.clone(), args.clone(), &mut error) {
         let mut error = String::new();
@@ -254,14 +347,20 @@ fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]
         let mut stdout;
         let mut stderr;
 
-        match output {
+        match errOutput {
             Some(output) => {
-                stdout = Some(Stdio::from(output.0.try_clone().unwrap()));
-                stderr = Some(Stdio::from(output.1.try_clone().unwrap()));
+                stderr = Some(Stdio::from(output.try_clone().unwrap()));
+            }
+            None => {
+                stderr = None;
+            }
+        }
+        match outOutput {
+            Some(output) => {
+                stdout = Some(Stdio::from(output.try_clone().unwrap()));
             }
             None => {
                 stdout = None;
-                stderr = None;
             }
         }
 
@@ -270,7 +369,6 @@ fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]
                 match File::open(mode.1[1].clone()) {
                     Ok(file) => {
                         stdin = Option::from(Stdio::from(file));
-                        prevPiped = true;
                     },
                     Err(_) => {
                         eprintln!("Error opening file: {}", mode.1[1]);
@@ -320,7 +418,7 @@ fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]
             _ => {}
         }
 
-        let child = buildCommand(command, args, stdin, stdout, stderr, &mut error, outputDirection.clone(), prevPiped, *pgid);
+        let child = buildCommand(command, args, stdin, stdout, stderr, &mut error, outputDirection.clone(), *pgid);
 
         return match child {
             Some(child) => {

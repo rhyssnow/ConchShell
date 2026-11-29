@@ -192,7 +192,7 @@ pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [St
 }
 
 
-pub(crate) fn buildCommand (command: String, args : Vec<String>, prevStdin: Option<Stdio>, fileOut: Option<Stdio>, fileErr: Option<Stdio>, error: &mut String, mode: String, prevPipe: bool, pgid: Option<i32>) -> Option<Child> {
+pub(crate) fn buildCommand (command: String, args : Vec<String>, prevStdin: Option<Stdio>, fileOut: Option<Stdio>, fileErr: Option<Stdio>, error: &mut String, mode: String, pgid: Option<i32>) -> Option<Child> {
     let mut commandResult = Command::new(command);
     commandResult.process_group(pgid.unwrap_or(0));
     commandResult.args(args).stderr(Stdio::inherit()).stdout(Stdio::inherit()).stdin(Stdio::inherit());
@@ -200,12 +200,8 @@ pub(crate) fn buildCommand (command: String, args : Vec<String>, prevStdin: Opti
     if mode.as_str() == "pipe" {
         commandResult.stdout(Stdio::piped());
     }
-    if prevPipe && prevStdin.is_some() {
+    if prevStdin.is_some() {
         commandResult.stdin(prevStdin.unwrap());
-    }
-    else if prevPipe {
-        commandResult.stdin(Stdio::piped());
-        eprintln!("piped stdout value is null")
     }
 
     if fileOut.is_some() {
