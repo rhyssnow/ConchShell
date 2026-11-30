@@ -22,7 +22,7 @@ pub(crate) fn run (input: String) {
     let mut prevStdout = None;
     let mut subShellPids = Vec::new();
 
-    for (command, args, mut mode, outputDirection) in processes.0.into_iter() {
+    for (command, args, mode, outputDirection) in processes.0.into_iter() {
         if run {
             let redirected;
             if command == "subShell" {
@@ -36,23 +36,26 @@ pub(crate) fn run (input: String) {
                 let (mut errReader, errWriter) = os_pipe::pipe().unwrap();
                 let (mut outReader, outWriter) = os_pipe::pipe().unwrap();
 
+                let mut stdout = outWriter;
+                let mut stderr = errWriter;
+
                 match mode.0[3] {
                     1 => {
-                        mode.1[2] = mode.1[0].clone();
-                        mode.0[2] = mode.0[0].clone();
-                    },
+                        stderr = stdout.try_clone().unwrap();
+                    }
                     2 => {
-                        mode.1[0] = mode.1[2].clone();
-                        mode.0[0] = mode.0[2].clone();
-                    },
+                        stdout = stderr.try_clone().unwrap();
+                    }
                     _ => {}
                 }
-                if mode.0[2] != 0{
+
+                if mode.0[2] != 0 || (mode.0[3] == 1 && mode.0[0] != 0) {
                     errCapture = true;
                 }
-                if mode.0[0] != 0{
+                if mode.0[0] != 0 || (mode.0[3] == 2 && mode.0[2] != 0){
                     outCapture = true;
                 }
+
                 match mode.0[1] {
                     1 => {
                         match File::open(mode.1[1].clone()) {
@@ -77,12 +80,12 @@ pub(crate) fn run (input: String) {
                         drop(errReader);
                         drop(outReader);
 
-                        runShell(processes.1[subShell].clone(), prevStdout, (outCapture, errCapture), (outWriter, errWriter));
+                        runShell(processes.1[subShell].clone(), prevStdout, (outCapture, errCapture), (stdout, stderr));
 
                         std::process::exit(0);
                     } else {
-                        drop(errWriter);
-                        drop(outWriter);
+                        drop(stderr);
+                        drop(stdout);
 
                         if outputDirection == "pipe".to_string() {
                             prevStdout = Some(Stdio::from(outReader.try_clone().unwrap()));
@@ -128,21 +131,10 @@ pub(crate) fn run (input: String) {
 
                 let mut errCapture = false;
 
-                match mode.0[3] {
-                    1 => {
-                        mode.1[2] = mode.1[0].clone();
-                        mode.0[2] = mode.0[0].clone();
-                    },
-                    2 => {
-                        mode.1[0] = mode.1[2].clone();
-                        mode.0[0] = mode.0[2].clone();
-                    },
-                    _ => {}
-                }
-                if mode.0[2] != 0{
+                if mode.0[2] != 0 || (mode.0[3] == 1 && mode.0[0] != 0) {
                     errCapture = true;
                 }
-                if mode.0[0] != 0{
+                if mode.0[0] != 0 || (mode.0[3] == 2 && mode.0[2] != 0){
                     outCapture = true;
                 }
                 match mode.0[1] {
@@ -160,7 +152,7 @@ pub(crate) fn run (input: String) {
                     _ => {}
                 }
 
-                let mut output = runGroup(processes.2[group].clone(), prevStdout, (outCapture, errCapture), &mut pgid);
+                let mut output = runGroup(processes.2[group].clone(), prevStdout, (outCapture, errCapture), &mut pgid, mode.0[3]);
                 group += 1;
 
                 prevStdout = Some(Stdio::from(output.0.try_clone().unwrap()));
@@ -258,7 +250,7 @@ fn runShell (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool)
     }
 }
 
-fn runGroup (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool), pgid: &mut Option<i32>) -> (PipeReader, PipeReader, Vec<Child>) {
+fn runGroup (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool), pgid: &mut Option<i32>, merge: i32) -> (PipeReader, PipeReader, Vec<Child>) {
     let processes = parse(input);
     let mut children = Vec::new();
 
@@ -270,10 +262,20 @@ fn runGroup (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool)
     let mut out = None;
     let mut err = None;
     if capture.0 {
-        out = Some(&outWriter);
+        if merge != 2 {
+            out = Some(&outWriter);
+        }
+        else {
+            out = Some(&errWriter);
+        }
     }
     if capture.1 {
-        err = Some(&errWriter);
+        if merge != 1 {
+            err = Some(&errWriter);
+        }
+        else {
+            err = Some(&outWriter);
+        }
     }
 
     for (command, args, mode, outputDirection) in processes.0.into_iter() {
@@ -287,7 +289,7 @@ fn runGroup (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool)
     (outReader, errReader, children)
 }
 
-fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]), outputDirection: String, prevStdout: Option<Stdio>, outOutput: Option<&PipeWriter>, errOutput: Option<&PipeWriter>, pgid: &mut Option<i32>) -> (Option<Child>, (bool, bool)) {
+fn execute (command: String, args: Vec<String>, mode: ([i32; 4], [String; 3]), outputDirection: String, prevStdout: Option<Stdio>, outOutput: Option<&PipeWriter>, errOutput: Option<&PipeWriter>, pgid: &mut Option<i32>) -> (Option<Child>, (bool, bool)) {
     let mut error = String::new();
     if !builtIns(command.clone(), args.clone(), &mut error) {
         let mut error = String::new();
@@ -310,7 +312,7 @@ fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]
 
         match errOutput {
             Some(output) => {
-                stderr = Some(Stdio::from(output.try_clone().unwrap()));
+                stderr = Some(output.try_clone().unwrap());
             }
             None => {
                 stderr = None;
@@ -318,7 +320,7 @@ fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]
         }
         match outOutput {
             Some(output) => {
-                stdout = Some(Stdio::from(output.try_clone().unwrap()));
+                stdout = Some(output.try_clone().unwrap());
             }
             None => {
                 stdout = None;
@@ -339,47 +341,67 @@ fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]
             }
             _ => {}
         }
-        match mode.0[3] {
-            1 => {
-                mode.1[2] = mode.1[0].clone();
-                mode.0[2] = mode.0[0].clone();
-            },
-            2 => {
-                mode.1[0] = mode.1[2].clone();
-                mode.0[0] = mode.0[2].clone();
-            },
-            _ => {}
-        }
+
+        let mut errFile: Option<File> = None;
+        let mut outFile: Option<File> = None;
+
+        let mut errReader = None;
+        let mut outReader = None;
+
         match mode.0[2] {
             1 => {
-                let file = OpenOptions::new().append(true).create(true).open(mode.1[2].clone()).unwrap();
-                file.set_len(0).unwrap();
-                stderr = Some(Stdio::from(file));
+                errFile = Some(OpenOptions::new().write(true).create(true).open(mode.1[2].clone()).unwrap());
+                let (reader, writer) = os_pipe::pipe().unwrap();
+                stderr = Some(writer);
+                errReader = Some(reader);
                 errRedirected = true;
             }
             2 => {
-                let file = OpenOptions::new().append(true).create(true).open(mode.1[2].clone()).unwrap();
-                stderr = Some(Stdio::from(file));
+                errFile = Some(OpenOptions::new().append(true).create(true).open(mode.1[2].clone()).unwrap());
+                let (reader, writer) = os_pipe::pipe().unwrap();
+                stderr = Some(writer);
+                errReader = Some(reader);
                 errRedirected = true;
             }
             _ => {}
         }
         match mode.0[0] {
             1 => {
-                let file = OpenOptions::new().append(true).create(true).open(mode.1[0].clone()).unwrap();
-                file.set_len(0).unwrap();
-                stdout = Some(Stdio::from(file));
+                outFile = Some(OpenOptions::new().write(true).create(true).open(mode.1[0].clone()).unwrap());
+                let (reader, writer) = os_pipe::pipe().unwrap();
+                stdout = Some(writer);
+                outReader = Some(reader);
                 outRedirected = true;
             }
             2 => {
-                let file = OpenOptions::new().append(true).create(true).open(mode.1[0].clone()).unwrap();
-                stdout = Some(Stdio::from(file));
+                outFile = Some(OpenOptions::new().append(true).create(true).open(mode.1[0].clone()).unwrap());
+                let (reader, writer) = os_pipe::pipe().unwrap();
+                stdout = Some(writer);
+                outReader = Some(reader);
                 outRedirected = true;
             }
             _ => {}
         }
 
-        let child = buildCommand(command, args, stdin, stdout, stderr, &mut error, outputDirection.clone(), *pgid);
+        let child = buildCommand(command, args, stdin, stdout, stderr, &mut error, outputDirection.clone(), *pgid, mode.0[3]);
+
+        match outFile {
+            Some(mut file) => {
+                if outReader.is_some() {
+                    copy(&mut outReader.unwrap(), &mut file).unwrap();
+                }
+            }
+            None => {}
+        }
+
+        match errFile {
+            Some(mut file) => {
+                if errReader.is_some() {
+                    copy(&mut errReader.unwrap(), &mut file).unwrap();
+                }
+            }
+            None => {}
+        }
 
         return match child {
             Some(child) => {

@@ -1,6 +1,7 @@
 use std::env;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use os_pipe::PipeWriter;
 
 pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [String; 3]), String)>, Vec<String>, Vec<String>)  {
     let mut arguments: Vec<String> = Vec::new();
@@ -199,7 +200,7 @@ pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [St
 }
 
 
-pub(crate) fn buildCommand (command: String, args : Vec<String>, prevStdin: Option<Stdio>, fileOut: Option<Stdio>, fileErr: Option<Stdio>, error: &mut String, mode: String, pgid: Option<i32>) -> Option<Child> {
+pub(crate) fn buildCommand (command: String, args : Vec<String>, prevStdin: Option<Stdio>, fileOut: Option<PipeWriter>, fileErr: Option<PipeWriter>, error: &mut String, mode: String, pgid: Option<i32>, merge: i32) -> Option<Child> {
     let mut commandResult = Command::new(command);
     commandResult.process_group(pgid.unwrap_or(0));
     commandResult.args(args).stderr(Stdio::inherit()).stdout(Stdio::inherit()).stdin(Stdio::inherit());
@@ -214,11 +215,24 @@ pub(crate) fn buildCommand (command: String, args : Vec<String>, prevStdin: Opti
         commandResult.stdin(prevStdin.unwrap());
     }
 
-    if fileOut.is_some() {
-        commandResult.stdout(fileOut.unwrap());
+    match fileOut {
+        Some(pipe) => {
+            commandResult.stdout(pipe.try_clone().unwrap());
+            if merge == 1 {
+                commandResult.stderr(pipe.try_clone().unwrap());
+            }
+        }
+        None => {}
     }
-    if fileErr.is_some() {
-        commandResult.stderr(fileErr.unwrap());
+
+    match fileErr {
+        Some(pipeErr) => {
+            commandResult.stderr(pipeErr.try_clone().unwrap());
+            if merge == 2 {
+                commandResult.stdout(pipeErr.try_clone().unwrap());
+            }
+        }
+        None => {}
     }
 
     let result = commandResult.spawn();
