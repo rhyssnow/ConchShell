@@ -2,6 +2,7 @@ use std::env::set_current_dir;
 use std::fs::{ File, OpenOptions};
 use std::process::{Child, Stdio};
 use std::{env, thread};
+use std::io::{copy};
 use os_pipe::{PipeReader, PipeWriter};
 use crate::buildSteps::{buildCommand, parse};
 
@@ -18,8 +19,9 @@ pub(crate) fn run (input: String) {
 
     let mut pgid: Option<i32> = None;
     let mut prevStdout = None;
+    let mut subShellPids = Vec::new();
 
-    for (command, args, mode, outputDirection) in processes.0.into_iter() {
+    for (command, args, mut mode, outputDirection) in processes.0.into_iter() {
         if run {
             let redirected;
             if command == "subShell" {
@@ -28,10 +30,42 @@ pub(crate) fn run (input: String) {
                     outCapture = true;
                 }
 
-                let errCapture = false;
+                let mut errCapture = false;
 
-                let (errReader, errWriter) = os_pipe::pipe().unwrap();
-                let (outReader, outWriter) = os_pipe::pipe().unwrap();
+                let (mut errReader, errWriter) = os_pipe::pipe().unwrap();
+                let (mut outReader, outWriter) = os_pipe::pipe().unwrap();
+
+                match mode.0[3] {
+                    1 => {
+                        mode.1[2] = mode.1[0].clone();
+                        mode.0[2] = mode.0[0].clone();
+                    },
+                    2 => {
+                        mode.1[0] = mode.1[2].clone();
+                        mode.0[0] = mode.0[2].clone();
+                    },
+                    _ => {}
+                }
+                if mode.0[2] != 0{
+                    errCapture = true;
+                }
+                if mode.0[0] != 0{
+                    outCapture = true;
+                }
+                match mode.0[1] {
+                    1 => {
+                        match File::open(mode.1[1].clone()) {
+                            Ok(file) => {
+                                prevStdout = Option::from(Stdio::from(file));
+                            },
+                            Err(_) => {
+                                eprintln!("Error opening file: {}", mode.1[1]);
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
 
                 unsafe {
                     let pid = libc::fork();
@@ -49,12 +83,40 @@ pub(crate) fn run (input: String) {
                         drop(errWriter);
                         drop(outWriter);
 
-                        let mut status: libc::c_int = 0;
-                        libc::waitpid(0, &mut status, 0);
+                        if outputDirection == "pipe".to_string() {
+                            prevStdout = Some(Stdio::from(outReader.try_clone().unwrap()));
+                        }
 
-                        prevStdout = Some(Stdio::from(outReader));
-
+                        subShellPids.push(pid);
                     }
+                }
+                match mode.0[2] {
+                    1 => {
+                        let mut file = OpenOptions::new().append(true).create(true).open(mode.1[2].clone()).unwrap();
+                        file.set_len(0).unwrap();
+                        copy (& mut errReader, &mut file).unwrap();
+                        prevStdout = None;
+                    }
+                    2 => {
+                        let mut file = OpenOptions::new().append(true).create(true).open(mode.1[2].clone()).unwrap();
+                        copy (& mut errReader, &mut file).unwrap();
+                        prevStdout = None;
+                    }
+                    _ => {}
+                }
+                match mode.0[0] {
+                    1 => {
+                        let mut file = OpenOptions::new().append(true).create(true).open(mode.1[0].clone()).unwrap();
+                        file.set_len(0).unwrap();
+                        copy (& mut outReader, &mut file).unwrap();
+                        prevStdout = None;
+                    }
+                    2 => {
+                        let mut file = OpenOptions::new().append(true).create(true).open(mode.1[0].clone()).unwrap();
+                        copy (& mut outReader, &mut file).unwrap();
+                        prevStdout = None;
+                    }
+                    _ => {}
                 }
                 subShell += 1;
             } else if command == "commandGroup".to_string() {
@@ -63,11 +125,74 @@ pub(crate) fn run (input: String) {
                     outCapture = true;
                 }
 
-                let errCapture = false;
+                let mut errCapture = false;
+
+                match mode.0[3] {
+                    1 => {
+                        mode.1[2] = mode.1[0].clone();
+                        mode.0[2] = mode.0[0].clone();
+                    },
+                    2 => {
+                        mode.1[0] = mode.1[2].clone();
+                        mode.0[0] = mode.0[2].clone();
+                    },
+                    _ => {}
+                }
+                if mode.0[2] != 0{
+                    errCapture = true;
+                }
+                if mode.0[0] != 0{
+                    outCapture = true;
+                }
+                match mode.0[1] {
+                    1 => {
+                        match File::open(mode.1[1].clone()) {
+                            Ok(file) => {
+                                prevStdout = Option::from(Stdio::from(file));
+                            },
+                            Err(_) => {
+                                eprintln!("Error opening file: {}", mode.1[1]);
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+
                 let mut output = runGroup(processes.2[group].clone(), prevStdout, (outCapture, errCapture), &mut pgid);
                 group += 1;
 
-                prevStdout = Some(Stdio::from(output.0));
+                prevStdout = Some(Stdio::from(output.0.try_clone().unwrap()));
+
+                match mode.0[2] {
+                    1 => {
+                        let mut file = OpenOptions::new().append(true).create(true).open(mode.1[2].clone()).unwrap();
+                        file.set_len(0).unwrap();
+                        copy (& mut output.1, &mut file).unwrap();
+                        prevStdout = None;
+                    }
+                    2 => {
+                        let mut file = OpenOptions::new().append(true).create(true).open(mode.1[2].clone()).unwrap();
+                        copy (& mut output.1, &mut file).unwrap();
+                        prevStdout = None;
+                    }
+                    _ => {}
+                }
+                match mode.0[0] {
+                    1 => {
+                        let mut file = OpenOptions::new().append(true).create(true).open(mode.1[0].clone()).unwrap();
+                        file.set_len(0).unwrap();
+                        copy (& mut output.0, &mut file).unwrap();
+                        prevStdout = None;
+                    }
+                    2 => {
+                        let mut file = OpenOptions::new().append(true).create(true).open(mode.1[0].clone()).unwrap();
+                        copy (& mut output.0, &mut file).unwrap();
+                        prevStdout = None;
+                    }
+                    _ => {}
+                }
+
                 children.append(&mut output.2);
             } else {
                 let child;
@@ -176,6 +301,12 @@ pub(crate) fn run (input: String) {
     for mut child in children {
         child.wait().unwrap();
     }
+    for pid in subShellPids {
+        unsafe {
+            let mut status: libc::c_int = 0;
+            libc::waitpid(pid, &mut status, 0);
+        }
+    }
 }
 fn runShell (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool), pipes: (PipeWriter, PipeWriter)) {
     let processes = parse(input);
@@ -186,7 +317,7 @@ fn runShell (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool)
     let mut out = None;
     let mut err = None;
 
-    let mut pgid = None;
+    let mut pgid: Option<i32> = None;
 
     if capture.0 {
         out = Some(&pipes.0);
@@ -287,6 +418,12 @@ fn runShell (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool)
                     run = true;
                 }
             }
+        }
+    }
+
+    if let Some(pgid) = pgid {
+        unsafe {
+            libc::tcsetpgrp(libc::STDIN_FILENO, pgid);
         }
     }
 
@@ -411,7 +548,7 @@ fn runGroup (input: String, mut prevStdout: Option<Stdio>, capture: (bool, bool)
     (outReader, errReader, children)
 }
 
-fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]), outputDirection: String, prevStdout: Option<Stdio>, errOutput: Option<&PipeWriter>, outOutput: Option<&PipeWriter>, pgid: &mut Option<i32>) -> (Option<Child>, (bool, bool)) {
+fn execute (command: String, args: Vec<String>, mut mode: ([i32; 4], [String; 3]), outputDirection: String, prevStdout: Option<Stdio>, outOutput: Option<&PipeWriter>, errOutput: Option<&PipeWriter>, pgid: &mut Option<i32>) -> (Option<Child>, (bool, bool)) {
     let mut error = String::new();
     if !builtIns(command.clone(), args.clone(), &mut error) {
         let mut error = String::new();

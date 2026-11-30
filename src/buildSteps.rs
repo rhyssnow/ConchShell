@@ -210,9 +210,10 @@ pub(crate) fn buildCommand (command: String, args : Vec<String>, prevStdin: Opti
     if fileErr.is_some() {
         commandResult.stderr(fileErr.unwrap());
     }
+
     let result = commandResult.spawn();
 
-    let command;
+    let mut command;
     match result {
         Ok(child) => command = child,
         Err(..) => {
