@@ -158,7 +158,6 @@ pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [St
                                     *argument = match env::var(argument.clone()) {
                                         Ok(value) => value,
                                         Err(_) => {
-                                            println!("Error reading argument: {}", argument);
                                             removeArg.push(argument.clone());
                                             argument.clone()
                                         }

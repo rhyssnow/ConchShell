@@ -3,6 +3,7 @@ use std::fs::{ File, OpenOptions};
 use std::process::{Child, Stdio};
 use std::{env, thread};
 use std::io::{copy};
+use globenv::*;
 use os_pipe::{PipeReader, PipeWriter};
 use crate::buildSteps::{buildCommand, parse};
 
@@ -694,7 +695,70 @@ fn builtIns(command: String, args : Vec<String>, error: &mut String) -> bool{
             }
             true
         },
+        "export" => {
+            if args.len() > 1 {
+                *error = "Too many arguments\n".to_string();
+            }  else if args.len() == 1 {
+                match args[0].parse::<String>() {
+                    Ok(argument) => {
+                        if argument.contains('=') {
+                            let mut key = String::new();
+                            let mut value = String::new();
+                            let mut keyDone = false;
+
+                            for char in argument.chars() {
+                                if char == '=' {
+                                    keyDone = true;
+                                } else if !keyDone {
+                                    key.push(char);
+                                } else {
+                                    value.push(char);
+                                }
+                            }
+
+                            set_var(key.as_str(), value.as_str()).unwrap();
+                        } else {
+                            *error = "Invalid argument: ".to_string()+ args[0].as_str()+"\n";
+                        }
+                    },
+                    Err(_) => {
+                        *error = "Invalid argument: ".to_string()+ args[0].as_str()+"\n";
+                    }
+                }
+            }
+            true
+        },
+        "unset" => {
+            if args.len() > 1 {
+                *error = "Too many arguments\n".to_string();
+            } else if args.len() == 1 {
+                unsafe {
+                    remove_var(args.iter().nth(0).unwrap()).unwrap();
+                }
+            }
+            true
+        }
         _ => {
+            if command.contains('=') {
+                let mut key = String::new();
+                let mut value = String::new();
+                let mut keyDone = false;
+
+                for char in command.chars() {
+                    if char == '=' {
+                        keyDone = true;
+                    } else if !keyDone {
+                        key.push(char);
+                    } else {
+                        value.push(char);
+                    }
+                }
+
+                unsafe {
+                    env::set_var(key.as_str(), value.as_str());
+                }
+                return true;
+            }
             false
         }
     }
