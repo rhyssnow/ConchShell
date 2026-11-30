@@ -8,8 +8,8 @@ pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [St
     let mut commandFound;
     let mut string = false;
     let mut subShell = false;
-    let mut commandGroup = false;
-    let mut commandgroup = String::new();
+    let mut isCommandGroup = false;
+    let mut commandGroup = String::new();
     let mut commandGroups = Vec::new();
     let mut processes: Vec<(String, Vec<String>, ([i32; 4], [String; 3]), String)> = Vec::new();
     let mut subShells: Vec<String> = Vec::new();
@@ -27,20 +27,20 @@ pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [St
                 subshell.push(character);
             }
         }
-        else if commandGroup {
+        else if isCommandGroup {
             if character == '}' {
-                commandGroup = false;
-                commandGroups.push(commandgroup);
+                isCommandGroup = false;
+                commandGroups.push(commandGroup);
                 arguments.push("commandGroup".to_string());
-                commandgroup = String::new();
+                commandGroup = String::new();
             }
             else {
-                commandgroup.push(character);
+                commandGroup.push(character);
             }
         }
         else {
             if character == '{' {
-                commandGroup = true;
+                isCommandGroup = true;
             }
             else if character == '(' {
                 subShell = true;
@@ -71,6 +71,14 @@ pub(crate) fn parse (input: String) -> (Vec<(String, Vec<String>, ([i32; 4], [St
             match argument.as_str() {
                 "|" => {
                     processes.push((newProcess.0, newProcess.1, newProcess.2, "pipe".to_string()));
+                    newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
+                }
+                "2|" => {
+                    processes.push((newProcess.0, newProcess.1, newProcess.2, "errPipe".to_string()));
+                    newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
+                }
+                "&|" => {
+                    processes.push((newProcess.0, newProcess.1, newProcess.2, "doublePipe".to_string()));
                     newProcess = (String::new(), Vec::new(), ([0, 0, 0, 0], [String::new(), String::new(), String::new()]));
                 }
                 "||" => {
@@ -196,8 +204,11 @@ pub(crate) fn buildCommand (command: String, args : Vec<String>, prevStdin: Opti
     commandResult.process_group(pgid.unwrap_or(0));
     commandResult.args(args).stderr(Stdio::inherit()).stdout(Stdio::inherit()).stdin(Stdio::inherit());
 
-    if mode.as_str() == "pipe" {
+    if mode.as_str() == "pipe" || mode.as_str() == "doublePipe" {
         commandResult.stdout(Stdio::piped());
+    }
+    if mode.as_str() == "errPipe" || mode.as_str() == "doublePipe" {
+        commandResult.stderr(Stdio::piped());
     }
     if prevStdin.is_some() {
         commandResult.stdin(prevStdin.unwrap());
@@ -212,7 +223,7 @@ pub(crate) fn buildCommand (command: String, args : Vec<String>, prevStdin: Opti
 
     let result = commandResult.spawn();
 
-    let mut command;
+    let command;
     match result {
         Ok(child) => command = child,
         Err(..) => {
